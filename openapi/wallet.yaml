@@ -1,0 +1,382 @@
+openapi: 3.1.0
+info:
+  title: Wowlette Wallet API
+  version: "1.0.0"
+  summary: Apple Wallet and Google Wallet loyalty cards, issued and kept up to date from your POS.
+  description: |
+    Issue loyalty cards that live in your customers' Apple Wallet and Google Wallet,
+    and keep their points balance up to date from your point-of-sale.
+
+    Authenticate every request with a live Wowlette API key (the Wowlette app → Settings →
+    API keys) with `loyalty:pos` for the POS endpoints or `wallet:issue` for cards:
+
+        Authorization: Bearer wl_live_xxxxxxxxxxxxxxxxxxxxxxxx
+
+    The **POS endpoints** combine both systems in one call: they award or redeem
+    points in Wowlette Loyalty and update the customer's wallet card, which then
+    refreshes on their phone within seconds.
+
+    Customers are identified by `phone` (international format) or by the
+    `barcodeValue` scanned from their wallet card. Staff can also type the
+    Member ID printed on the card (for example `100245`) as the `barcodeValue`.
+
+    **Errors** look like `{"error": "message"}` with a 4xx status. Validation
+    errors return `422` with an `issues` list.
+servers:
+  - url: https://api.wowlette.example
+    description: Production
+security:
+  - apiKey: []
+tags:
+  - name: POS
+    description: Customer lookup, enrolment, purchases and redemptions at the counter.
+  - name: Passes
+    description: Individual wallet cards.
+paths:
+  /v1/wallet/pos/customers/resolve:
+    post:
+      tags: [POS]
+      operationId: posResolveCustomer
+      summary: Find a customer
+      description: Looks the customer up by phone or scanned card barcode. Returns their loyalty profile and wallet card, if they have one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustomerRef" }
+            examples:
+              byPhone: { value: { phone: "+61412345678" } }
+              byBarcode: { value: { barcodeValue: "WL1.q7Xk2pL9vR4m…" } }
+      responses:
+        "200":
+          description: "Customer found (or not yet enrolled: `exists` is false)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResolveResult" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/pos/customers/enroll:
+    post:
+      tags: [POS]
+      operationId: posEnrollCustomer
+      summary: Enrol a customer and issue a card
+      description: Enrols the customer in Wowlette Loyalty and issues their wallet card. The response includes `publicInstallUrl`, a page where the customer adds the card to Apple or Google Wallet. Wowlette also sends it to them by SMS, email or both, as set in Loyalty → Settings → Card links (or as `deliver` says).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, firstName, cardTemplateId]
+              properties:
+                phone: { type: string, description: "Customer's mobile number.", example: "+61412345678" }
+                firstName: { type: string, example: "Olivia" }
+                cardTemplateId: { type: string, description: "Which card design to issue (from your Loyalty dashboard).", example: "cmv960es90000i5xl50iyz9p2-loyalty-points" }
+                branchId: { type: integer, description: "Branch where the customer enrolled.", example: 1 }
+                email: { type: [string, "null"], format: email, description: "Customer's email address, to email the card link.", example: "olivia@example.com" }
+                deliver: { type: string, enum: [default, sms, email, both, none], default: default, description: "How to send the card link. `default` follows your Card links setting; `none` sends nothing (share `publicInstallUrl` yourself)." }
+      responses:
+        "201":
+          description: Enrolled; card issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  member: { $ref: "#/components/schemas/Member" }
+                  pass: { $ref: "#/components/schemas/Pass" }
+                  publicInstallUrl: { type: string, format: uri, example: "https://api.wowlette.example/v1/public/passes/cmw3k9q2d0001" }
+                  sms:
+                    type: object
+                    description: Whether the customer was texted. `code` is `not_chosen` when card links don't go by SMS.
+                    properties:
+                      sent: { type: boolean, example: true }
+                      reason: { type: [string, "null"] }
+                      code: { type: [string, "null"] }
+                  email:
+                    type: object
+                    description: Whether the customer was emailed. When neither was sent, share `publicInstallUrl` yourself.
+                    properties:
+                      sent: { type: boolean, example: false }
+                      reason: { type: [string, "null"] }
+                      code: { type: [string, "null"], example: not_chosen }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/wallet/pos/transactions:
+    post:
+      tags: [POS]
+      operationId: posRecordTransaction
+      summary: Record a purchase and award points
+      description: |
+        Awards points for a purchase using your earning rule (for example 1 point per $1)
+        and updates the wallet card. If the phone number has no card yet and you pass
+        `cardTemplateId`, a card is issued automatically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/CustomerRef" }
+                - type: object
+                  required: [amount]
+                  properties:
+                    amount: { type: number, description: "Bill total in USD.", example: 2500 }
+                    invoiceId: { type: string, description: "Your invoice number, so the purchase can be traced.", example: "INV-2026-001" }
+                    branchId: { type: integer, example: 1 }
+                    getOffer: { type: boolean, description: "Apply the customer's available reward to this bill.", example: false }
+                    cardTemplateId: { type: string, description: "Issue this card automatically if the customer has none." }
+            examples:
+              purchase: { value: { phone: "+61412345678", amount: 2500, invoiceId: "INV-2026-001", branchId: 1 } }
+      responses:
+        "201":
+          description: Points awarded; `pass` is the updated card.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PurchaseResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/pos/redemptions/initiate:
+    post:
+      tags: [POS]
+      operationId: posRedemptionInitiate
+      summary: Start a points redemption
+      description: Sends the customer a 4-digit PIN by SMS. Confirm it with **Confirm a redemption**.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/CustomerRef" }
+                - type: object
+                  required: [pointsToRedeem]
+                  properties:
+                    pointsToRedeem: { type: integer, example: 200 }
+                    branchId: { type: integer, example: 1 }
+                    invoiceId: { type: string, example: "INV-2026-002" }
+      responses:
+        "200":
+          description: PIN sent. Keep `redemption_id` for the next step.
+          content:
+            application/json:
+              schema: { type: object, properties: { redemption_id: { type: string, example: "a3f1c2e4-…" }, expires_in: { type: integer, example: 300 } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/pos/redemptions/confirm:
+    post:
+      tags: [POS]
+      operationId: posRedemptionConfirm
+      summary: Confirm a redemption
+      description: Checks the PIN the customer read out, deducts the points and updates the wallet card.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/CustomerRef" }
+                - type: object
+                  required: [redemptionId, pin]
+                  properties:
+                    redemptionId: { type: string, example: "a3f1c2e4-…" }
+                    pin: { type: string, minLength: 4, maxLength: 4, example: "4821" }
+      responses:
+        "200":
+          description: Points deducted; `pass` is the updated card.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RedemptionResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/pos/redemptions/resend-pin:
+    post:
+      tags: [POS]
+      operationId: posRedemptionResendPin
+      summary: Resend the redemption PIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RedemptionRef" }
+      responses:
+        "200": { description: PIN sent again. }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/pos/redemptions/cancel:
+    post:
+      tags: [POS]
+      operationId: posRedemptionCancel
+      summary: Cancel or reverse a redemption
+      description: Cancels a pending redemption, or gives the points back if it was already confirmed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RedemptionRef" }
+      responses:
+        "200": { description: Cancelled. }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/passes/{id}:
+    get:
+      tags: [Passes]
+      operationId: getPass
+      summary: Retrieve a card
+      parameters: [{ $ref: "#/components/parameters/PassId" }]
+      responses:
+        "200":
+          description: The card.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pass" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/passes/{id}/apple.pkpass:
+    get:
+      tags: [Passes]
+      operationId: getApplePass
+      summary: Download the Apple Wallet file
+      description: Returns the signed `.pkpass` file (`application/vnd.apple.pkpass`). Opening it on an iPhone adds the card to Apple Wallet.
+      parameters: [{ $ref: "#/components/parameters/PassId" }]
+      responses:
+        "200": { description: The .pkpass file. }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/passes/{id}/google-save-url:
+    get:
+      tags: [Passes]
+      operationId: getGoogleSaveUrl
+      summary: Get the Google Wallet link
+      parameters: [{ $ref: "#/components/parameters/PassId" }]
+      responses:
+        "200":
+          description: A "Save to Google Wallet" link.
+          content:
+            application/json:
+              schema: { type: object, properties: { saveUrl: { type: string, format: uri, example: "https://pay.google.com/gp/v/save/eyJhbGciOi…" } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/passes/{id}/balance:
+    patch:
+      tags: [Passes]
+      operationId: updatePassBalance
+      summary: Adjust a card's balance
+      description: Adds or removes points (or stamps) directly on the card, without a purchase. The card refreshes on the customer's phone.
+      parameters: [{ $ref: "#/components/parameters/PassId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pointsDelta: { type: integer, example: 50 }
+                stampsDelta: { type: integer, example: 1 }
+      responses:
+        "200":
+          description: The updated card.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pass" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/wallet/passes/{id}/void:
+    post:
+      tags: [Passes]
+      operationId: voidPass
+      summary: Void a card
+      description: Marks the card as voided; it shows as no longer valid in the customer's wallet.
+      parameters: [{ $ref: "#/components/parameters/PassId" }]
+      responses:
+        "200":
+          description: The voided card.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pass" }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    apiKey: { type: http, scheme: bearer, description: "A live Wowlette API key: `wl_live_…`." }
+  parameters:
+    PassId:
+      name: id
+      in: path
+      required: true
+      description: The card's ID.
+      schema: { type: string, example: "cmw3k9q2d0001" }
+  responses:
+    Error:
+      description: Something went wrong; `error` says what.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string, example: "No local wallet found for this customer" }
+  schemas:
+    CustomerRef:
+      type: object
+      description: Identify the customer by `phone` or by the `barcodeValue` scanned from their card (one is required).
+      properties:
+        phone: { type: string, example: "+61412345678" }
+        barcodeValue: { type: string, description: "Scanned from the wallet card's QR code, or the Member ID typed from the card.", example: "100245" }
+    RedemptionRef:
+      type: object
+      required: [redemptionId]
+      properties:
+        redemptionId: { type: string, example: "a3f1c2e4-…" }
+    Member:
+      type: object
+      properties:
+        id: { type: string, example: "cmw3k9p1a0000" }
+        memberNumber: { type: [string, "null"], description: "Short number shown on the card as the Member ID. Unique within your business and never changes.", example: "100245" }
+        fullName: { type: string, example: "Olivia Martin" }
+        phone: { type: string, example: "+61412345678" }
+        email: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+    Pass:
+      type: object
+      properties:
+        id: { type: string, example: "cmw3k9q2d0001" }
+        cardTemplateId: { type: string }
+        memberId: { type: string }
+        serialNumber: { type: string }
+        status: { type: string, enum: [ACTIVE, REDEEMED, VOIDED, EXPIRED], example: ACTIVE }
+        pointsBalance: { type: [integer, "null"], example: 250 }
+        stampCount: { type: [integer, "null"] }
+        barcodeValue: { type: string, description: "Random value shown as the card's QR code. It contains no customer details." }
+        expiresAt: { type: [string, "null"], format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ResolveResult:
+      type: object
+      properties:
+        exists: { type: boolean, description: "Whether the phone is enrolled in Wowlette Loyalty.", example: true }
+        hasLocalPass: { type: boolean, description: "Whether the customer has a wallet card.", example: true }
+        member: { $ref: "#/components/schemas/Member" }
+        pass: { $ref: "#/components/schemas/Pass" }
+        loyalty:
+          type: [object, "null"]
+          description: The customer's loyalty profile; null when the phone isn't enrolled.
+          properties:
+            id: { type: string, example: "cmw3k9p1a0000" }
+            phone: { type: string, example: "+61412345678" }
+            first_name: { type: string, example: "Olivia" }
+            points_balance: { type: integer, example: 250 }
+            points_value_equivalent: { type: number, description: "What the points are worth in USD.", example: 2.5 }
+    PurchaseResult:
+      type: object
+      properties:
+        transaction_uuid: { type: string, example: "6c0f2b9e-…" }
+        invoice_id: { type: [string, "null"], example: "INV-2026-001" }
+        amount: { type: number, example: 2500 }
+        net_amount: { type: number, description: "Amount after the offer's discount.", example: 2500 }
+        points_awarded: { type: integer, example: 25 }
+        previous_balance: { type: integer, example: 250 }
+        new_points_balance: { type: integer, example: 275 }
+        customer_name: { type: string, example: "Olivia" }
+        offer_redeemed: { type: boolean, example: false }
+        pass: { $ref: "#/components/schemas/Pass" }
+    RedemptionResult:
+      type: object
+      properties:
+        redemption_id: { type: string, example: "a3f1c2e4-…" }
+        customer_name: { type: string, example: "Olivia" }
+        points_redeemed: { type: integer, example: 200 }
+        discount_applied_amount: { type: number, description: "What to take off the bill, in USD.", example: 2 }
+        previous_balance: { type: integer, example: 275 }
+        new_points_balance: { type: integer, example: 75 }
+        confirmed_at: { type: string, format: date-time }
+        pass: { $ref: "#/components/schemas/Pass" }

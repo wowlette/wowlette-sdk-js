@@ -1,0 +1,641 @@
+openapi: 3.1.0
+info:
+  title: Wowlette SMS API
+  version: 1.0.0
+  summary: Send SMS to mobile numbers worldwide from your own systems.
+  description: |
+    Authenticate with a Wowlette API key with `sms:send` / `sms:read`
+    (the Wowlette app → Settings → API keys):
+
+        Authorization: Bearer wl_live_xxxxxxxxxxxxxxxxxxxxxxxx
+
+    * **Live keys** (`wl_live_…`) send real SMS.
+    * **Test keys** (`wl_test_…`) behave exactly the same (same validation, same
+      responses) but messages are **never sent to phones**; they are marked
+      `delivered` within seconds and carry `"test": true`.
+
+    **Numbers**: mobile numbers in international format (`+61412345678`,
+    `+61 412 345 678`, `0061412345678`). They are returned normalized in E.164 as `+61412345678`.
+
+    **SMS parts**: standard GSM rules. 160 characters per SMS (153 per part when
+    longer); any emoji or other non-GSM character makes the whole message Unicode:
+    70 per SMS (67 per part). Maximum 6 parts.
+
+    **Retries**: send an `Idempotency-Key` header (any unique string up to 100
+    characters, e.g. a UUID or your order ID) on POST requests. Repeating a request
+    with the same key and body within 24 hours returns the original response
+    (header `Idempotent-Replayed: true`) and never sends twice.
+
+    **Errors** always look like:
+
+        {"error": {"code": "validation_failed", "message": "…", "field": "to", "request_id": "req_…"}}
+
+    **Rate limits**: per API key. On `429`, wait for the `Retry-After` seconds.
+servers:
+  - url: https://api.wowlette.example
+    description: Production
+security:
+  - apiKey: []
+tags:
+  - name: SMS
+  - name: Campaigns
+  - name: Sender IDs
+paths:
+  /v1/sms/send:
+    post:
+      tags:
+        - SMS
+      operationId: sendSms
+      summary: Send one message to up to 100 numbers
+      description: Requires the `send` permission. Duplicate numbers are sent once.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendRequest"
+            examples:
+              single:
+                value:
+                  sender_id: WOWLETTE
+                  to: "+61412345678"
+                  message: Your OTP is 482913
+                  reference: otp-1055
+              scheduled:
+                value:
+                  sender_id: WOWLETTE
+                  to:
+                    - "+61412345678"
+                    - "+393123456789"
+                  message: Sale starts now!
+                  schedule_at: 2026-12-01T09:00:00+11:00
+      responses:
+        "202":
+          description: Accepted and queued (or scheduled).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SendResult"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+  /v1/sms/bulk:
+    post:
+      tags:
+        - SMS
+      operationId: sendBulk
+      summary: Send a campaign to up to 10,000 numbers, optionally personalized
+      description: |
+        Requires the `send` permission. Use `{{variable}}` placeholders in `message`
+        and give each recipient its `vars`. Variable names are case-insensitive.
+        Duplicate numbers are sent once; any invalid number rejects the whole request
+        (the error lists the rows) so you always know exactly who receives the SMS.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkRequest"
+            examples:
+              personalized:
+                value:
+                  sender_id: WOWLETTE
+                  name: Order ready
+                  message: Hi {{name}}, order {{order}} is ready for pickup.
+                  recipients:
+                    - to: "+61412345678"
+                      vars:
+                        name: Olivia
+                        order: A-101
+                    - to: "+393123456789"
+                      vars:
+                        name: Marco
+                        order: A-102
+      responses:
+        "202":
+          description: Accepted and queued (or scheduled).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SendResult"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+  /v1/sms/{id}:
+    get:
+      tags:
+        - SMS
+      operationId: getMessage
+      summary: Get one message and its delivery status
+      description: Requires the `read` permission.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            example: msg_5iu6f43yfldhvqilzajrh2qq
+      responses:
+        "200":
+          description: The message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/campaigns/{id}:
+    get:
+      tags:
+        - Campaigns
+      operationId: getCampaign
+      summary: Get a campaign with its messages
+      description: Requires the `read` permission. Messages are paginated.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            example: cmp_df2jgawxjjy2bcoiwyvsentt
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: The campaign and a page of its messages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - campaign
+                  - messages
+                  - pagination
+                properties:
+                  campaign:
+                    $ref: "#/components/schemas/Campaign"
+                  messages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Message"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/campaigns/{id}/cancel:
+    post:
+      tags:
+        - Campaigns
+      operationId: cancelCampaign
+      summary: Cancel a scheduled campaign
+      description: Requires the `send` permission. Cancels every message that hasn't started sending yet.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The updated campaign.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Campaign"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          description: "`not_cancellable`: the campaign already started sending."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/sender-ids:
+    get:
+      tags:
+        - Sender IDs
+      operationId: listSenderIds
+      summary: List your sender IDs
+      description: Requires the `read` permission. Only `approved` sender IDs can send.
+      responses:
+        "200":
+          description: Your sender IDs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SenderID"
+        "401":
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: "A Wowlette API key: `wl_live_…` or `wl_test_…`."
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Makes retries safe. Same key + same body within 24h returns the original response.
+      schema:
+        type: string
+        maxLength: 100
+        example: order-1055-otp
+  responses:
+    Error:
+      description: Error. See `error.code`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              description: |
+                Stable machine-readable code, e.g. `validation_failed`, `invalid_api_key`,
+                `missing_api_key`, `ip_not_allowed`, `insufficient_scope`, `email_not_verified`,
+                `sender_id_not_approved`, `phone_not_verified`, `trial_recipient_not_allowed`, `account_restricted`, `not_found`, `not_cancellable`,
+                `rate_limited`, `idempotency_key_reused`, `request_in_progress`, `payload_too_large`,
+                `internal_error`.
+            message:
+              type: string
+              description: Human-readable explanation.
+            field:
+              type: string
+              description: The input field at fault (validation errors).
+            request_id:
+              type: string
+              description: Quote this when contacting support.
+    SendRequest:
+      type: object
+      required:
+        - sender_id
+        - to
+        - message
+      properties:
+        sender_id:
+          type: string
+          example: WOWLETTE
+          description: 'Approved sender ID: the mask (e.g. `WOWLETTE`) or its ID (`sid_…`). Free trial: until you have your own approved sender ID, use the trial sender ID listed by `GET /v1/sender-ids` (`trial: true`) or leave this empty. Trial SMS can only go to the mobile number verified in the portal and end with "Sent via Wowlette SMS (trial)", which counts toward the message length.'
+        to:
+          description: One number, a comma-separated string, or an array (max 100).
+          oneOf:
+            - type: string
+              example: "+61412345678"
+            - type: array
+              maxItems: 100
+              items:
+                type: string
+        message:
+          type: string
+          description: Text, up to 6 SMS parts.
+          example: Your OTP is 482913
+        reference:
+          type: string
+          maxLength: 100
+          description: Your own ID
+          returned with the messages.: null
+        schedule_at:
+          type: string
+          format: date-time
+          description: Send later (1 minute to 90 days ahead). Include an offset, e.g. `+11:00` or `Z`.
+    BulkRecipient:
+      type: object
+      required:
+        - to
+      properties:
+        to:
+          type: string
+          example: "+61412345678"
+        vars:
+          type: object
+          additionalProperties:
+            type: string
+          description: Values for `{{placeholders}}` in the message.
+          example:
+            name: Olivia
+            order: A-101
+    BulkRequest:
+      type: object
+      required:
+        - sender_id
+        - message
+        - recipients
+      properties:
+        sender_id:
+          type: string
+          example: WOWLETTE
+        name:
+          type: string
+          maxLength: 100
+          description: Campaign name shown in the portal.
+        message:
+          type: string
+          description: Text or template with `{{placeholders}}`.
+        recipients:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          items:
+            $ref: "#/components/schemas/BulkRecipient"
+        reference:
+          type: string
+          maxLength: 100
+        schedule_at:
+          type: string
+          format: date-time
+    SendResult:
+      type: object
+      required:
+        - campaign_id
+        - sender_id
+        - encoding
+        - segments
+        - total_segments
+        - recipients
+        - status
+        - test
+      properties:
+        campaign_id:
+          type: string
+          example: cmp_df2jgawxjjy2bcoiwyvsentt
+        sender_id:
+          type: string
+          example: WOWLETTE
+        encoding:
+          type: string
+          enum:
+            - GSM-7
+            - UCS-2
+        segments:
+          type: integer
+          description: SMS parts per recipient (the maximum when personalized).
+        total_segments:
+          type: integer
+          description: SMS parts across all recipients.
+        recipients:
+          type: integer
+          description: Unique recipients.
+        status:
+          type: string
+          enum:
+            - queued
+            - scheduled
+        schedule_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        test:
+          type: boolean
+          description: Sent with a test key; never delivered to phones.
+        messages:
+          type: array
+          description: Only for /v1/sms/send.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                example: msg_5iu6f43yfldhvqilzajrh2qq
+              to:
+                type: string
+                example: "+61412345678"
+              status:
+                type: string
+    Message:
+      type: object
+      properties:
+        id:
+          type: string
+        campaign_id:
+          type: string
+        to:
+          type: string
+          example: "+61412345678"
+        sender_id:
+          type: string
+          example: WOWLETTE
+        message:
+          type: string
+          description: The text sent to this recipient (personalized).
+        encoding:
+          type: string
+          enum:
+            - GSM-7
+            - UCS-2
+        segments:
+          type: integer
+        status:
+          type: string
+          enum:
+            - scheduled
+            - queued
+            - sent
+            - delivered
+            - failed
+            - cancelled
+        failure_reason:
+          type: string
+          description: Present when status is failed.
+        source:
+          type: string
+          enum:
+            - portal
+            - api
+            - sdk
+        test:
+          type: boolean
+        reference:
+          type:
+            - string
+            - "null"
+        created_at:
+          type: string
+          format: date-time
+        schedule_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: When a scheduled send goes out; null if it was sent right away.
+        sent_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        delivered_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        failed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    Campaign:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type:
+            - string
+            - "null"
+        type:
+          type: string
+          enum:
+            - single
+            - bulk
+        source:
+          type: string
+          enum:
+            - portal
+            - api
+            - sdk
+        sender_id:
+          type: string
+        message:
+          type: string
+          description: Text or template.
+        personalized:
+          type: boolean
+        test:
+          type: boolean
+        recipients:
+          type: integer
+        segments:
+          type: integer
+          description: Total SMS parts.
+        status:
+          type: string
+          enum:
+            - scheduled
+            - sending
+            - completed
+            - cancelled
+        reference:
+          type:
+            - string
+            - "null"
+        schedule_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        cancelled_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        counts:
+          type: object
+          properties:
+            scheduled:
+              type: integer
+            queued:
+              type: integer
+            sent:
+              type: integer
+            delivered:
+              type: integer
+            failed:
+              type: integer
+            cancelled:
+              type: integer
+    SenderID:
+      type: object
+      properties:
+        id:
+          type: string
+          example: sid_2gf66bdlygu6zdjmdfztqovh
+        mask:
+          type: string
+          example: WOWLETTE
+        status:
+          type: string
+          enum:
+            - pending
+            - submitted
+            - approved
+            - rejected
+            - suspended
+        created_at:
+          type: string
+          format: date-time
+        trial:
+          type: boolean
+          description: Shared Wowlette trial sender ID, offered until you have your own approved sender ID.
+    Pagination:
+      type: object
+      properties:
+        page:
+          type: integer
+        page_size:
+          type: integer
+        total:
+          type: integer
