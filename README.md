@@ -151,6 +151,43 @@ const tx = await wowlette.loyalty.transactions.get("6c0f2b9e-…");
 await wowlette.loyalty.transactions.update("6c0f2b9e-…", { amount: 38 });
 ```
 
+## Webhooks
+
+Instead of polling, let Wowlette call you. Register an HTTPS endpoint (here, or in the app under Settings → Webhooks) and it receives a signed JSON POST when a customer joins, points or stamps are earned or redeemed, a text is delivered or fails, or a bulk send completes. Webhooks are part of the Business plan.
+
+```ts
+const hook = await wowlette.webhooks.create({
+  url: "https://example.com/wowlette/webhook",
+  events: ["loyalty.points.earned", "loyalty.member.enrolled", "sms.delivered"], // or ["*"]
+});
+console.log(hook.secret); // whsec_…, shown once: keep it with your server's secrets
+
+await wowlette.webhooks.test(hook.id); // queues a "ping" so you can check your handler
+const recent = await wowlette.webhooks.deliveries(hook.id);
+await wowlette.webhooks.redeliver(hook.id, recent[0].id);
+const { secret } = await wowlette.webhooks.rotateSecret(hook.id);
+const catalogue = await wowlette.webhooks.eventTypes();
+```
+
+Each delivery carries a `Wowlette-Signature` header, an HMAC-SHA256 of the timestamp and the raw body. `verifyWebhook` checks it in constant time, rejects deliveries older than five minutes, and returns the typed event. Give it the **raw** request bytes, not re-serialised JSON.
+
+```ts
+import express from "express";
+import { verifyWebhook, WebhookSignatureError } from "@wowlette/sdk";
+
+app.post("/wowlette/webhook", express.raw({ type: "application/json" }), async (req, res) => {
+  try {
+    const event = await verifyWebhook(req.body, req.header("Wowlette-Signature"), process.env.WOWLETTE_WEBHOOK_SECRET!);
+    if (event.type === "loyalty.points.earned") queue.add("sync-crm", event.data);
+    res.sendStatus(204); // any 2xx within 10 s; do the work afterwards
+  } catch (e) {
+    res.status(e instanceof WebhookSignatureError ? 400 : 500).end();
+  }
+});
+```
+
+`event.id` is stable across retries, so remembering the ids you've handled makes repeats harmless. Failed deliveries are retried for about a day; an endpoint that fails for three days is turned off and says so in the app. The full event list and payloads: [wowlette.com/docs/webhooks](https://wowlette.com/docs/webhooks/).
+
 ## Errors
 
 Every failure is a `WowletteError` with the HTTP `status`, a stable `code`, a readable `message`, the `field` at fault for validation errors, the response as `details`, and the `requestId` to quote to support. Network failures and timeouts are `WowletteConnectionError` with `status: 0`.
@@ -210,7 +247,7 @@ The SMS and Wallet APIs use the field names shown above (`sender_id`, `schedule_
 
 - [API overview and authentication](https://wowlette.com/docs/)
 - [SMS API reference](https://wowlette.com/docs/api/sms/) · [Loyalty API reference](https://wowlette.com/docs/api/loyalty/) · [Wallet API reference](https://wowlette.com/docs/api/wallet/)
-- [Errors](https://wowlette.com/docs/errors/) · [Retries and idempotency](https://wowlette.com/docs/idempotency/)
+- [Errors](https://wowlette.com/docs/errors/) · [Retries and idempotency](https://wowlette.com/docs/idempotency/) · [Webhooks](https://wowlette.com/docs/webhooks/)
 - [Pricing](https://wowlette.com/pricing/): plans include SMS credits every month; wallet cards are included
 
 ## Contributing

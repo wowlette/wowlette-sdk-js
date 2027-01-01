@@ -27,7 +27,8 @@ export function fakeFetch(replies: Reply[]) {
     if (reply.bytes) return new Response(reply.bytes as unknown as BodyInit, { status: reply.status ?? 200, headers: { "content-type": "application/vnd.apple.pkpass", ...reply.headers } });
     const status = reply.status ?? 200;
     const text = reply.body === undefined ? "" : typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
-    return new Response(text, { status, headers: { "content-type": "application/json", ...reply.headers } });
+    // A Response may not carry a body with 204/205/304.
+    return new Response([204, 205, 304].includes(status) ? null : text, { status, headers: { "content-type": "application/json", ...reply.headers } });
   };
   return { fetch: fetch as unknown as typeof globalThis.fetch, calls };
 }

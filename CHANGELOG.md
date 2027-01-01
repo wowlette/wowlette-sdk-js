@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- `wowlette.webhooks`: register, list, update, test and delete webhook endpoints, read their deliveries and redeliver one, rotate the signing secret, list the event catalogue.
+- `wowlette.webhooks.verify()` and the standalone `verifyWebhook()`: check a delivery's `Wowlette-Signature` header (HMAC-SHA256 with timestamp tolerance) and parse the event. Works on Node 18+ and on runtimes with WebCrypto.
+- `WebhookEvent`, `WebhookEventType` and the other webhook types.
+
 ## 0.1.0
 
 First release.

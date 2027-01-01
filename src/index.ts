@@ -5,6 +5,7 @@ import { HttpClient, type WowletteOptions } from "./http.js";
 import { LoyaltyResource } from "./loyalty.js";
 import { SmsResource } from "./sms.js";
 import { WalletResource } from "./wallet.js";
+import { WebhooksResource } from "./webhooks.js";
 
 /**
  * The Wowlette client. One API key reaches all three APIs.
@@ -28,6 +29,8 @@ export class Wowlette {
   readonly loyalty: LoyaltyResource;
   /** Apple Wallet and Google Wallet cards, and the POS endpoints that keep them current. */
   readonly wallet: WalletResource;
+  /** Outbound webhooks: endpoints Wowlette calls when something happens, and signature verification. */
+  readonly webhooks: WebhooksResource;
   private readonly http: HttpClient;
 
   constructor(options: WowletteOptions) {
@@ -35,6 +38,7 @@ export class Wowlette {
     this.sms = new SmsResource(this.http);
     this.loyalty = new LoyaltyResource(this.http);
     this.wallet = new WalletResource(this.http);
+    this.webhooks = new WebhooksResource(this.http);
   }
 
   /** True when the key is a `wl_test_…` key: SMS are validated and tracked but never delivered. */
@@ -50,6 +54,16 @@ export type { SdkErrorCode } from "./errors.js";
 export { canBecomePlain, countSegments, toPlainCharacters, GSM7_PART, GSM7_SINGLE, MAX_SEGMENTS, UCS2_PART, UCS2_SINGLE } from "./segments.js";
 export type { Encoding, SegmentInfo } from "./segments.js";
 export { VERSION } from "./version.js";
+export { DEFAULT_TOLERANCE_SECONDS, SIGNATURE_HEADER, verifyWebhook, WebhookSignatureError } from "./webhooks.js";
+export type {
+  WebhookCreateRequest,
+  WebhookDelivery,
+  WebhookEndpoint,
+  WebhookEvent,
+  WebhookEventType,
+  WebhookEventTypeInfo,
+  WebhookUpdateRequest,
+} from "./webhooks.js";
 
 export type {
   BulkRecipient,
@@ -112,3 +126,4 @@ export type {
 export type * as SmsApi from "./generated/sms.js";
 export type * as LoyaltyApi from "./generated/loyalty.js";
 export type * as WalletApi from "./generated/wallet.js";
+export { WebhooksResource } from "./webhooks.js";
