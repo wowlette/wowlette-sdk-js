@@ -1,0 +1,332 @@
+openapi: 3.1.0
+info:
+  title: Wowlette Webhooks API
+  version: 1.0.0
+  summary: Register HTTPS endpoints that Wowlette calls when something happens in your loyalty program or SMS account.
+  description: |
+    Webhooks push events to your server instead of you polling: a customer joins, points or
+    stamps are earned or redeemed, a text is delivered or fails, a bulk send completes.
+    Register an endpoint here or in the Wowlette app (Settings → Webhooks). Webhooks are part
+    of the **Business plan**; up to 10 endpoints per organisation.
+
+    Authenticate with a Wowlette API key, sent as a bearer token:
+
+        Authorization: Bearer wl_live_xxxxxxxxxxxxxxxxxxxxxxxx
+
+    A key may only subscribe to the events of products it can read: `sms:read` or `sms:send`
+    for `sms.*` events, `loyalty:pos`, `loyalty:read` or `wallet:issue` for `loyalty.*` events.
+
+    **Deliveries** are `POST` requests with a JSON body
+    `{id, type, org_id, occurred_at, created_at, attempt, data}` and the headers
+    `Wowlette-Event-Id`, `Wowlette-Event-Type`, `Wowlette-Delivery-Id`, `Wowlette-Attempt` and
+    `Wowlette-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256, keyed with the
+    endpoint's secret, of `<t>.<raw body>`. Answer with any 2xx within 10 seconds; redirects are not
+    followed. Failed deliveries are retried after 30 s, 2 m, 10 m, 30 m, 1 h, 3 h, 6 h and 12 h; an
+    endpoint that fails for three days is turned off. The guide at
+    [wowlette.com/docs/webhooks](https://wowlette.com/docs/webhooks/) has the event payloads and
+    verification code in Node.js and PHP. The Node.js SDK (`@wowlette/sdk`) exposes these endpoints
+    as `wowlette.webhooks` and verifies signatures with `verifyWebhook()`.
+
+    **Errors** use the standard envelope: `upgrade_required` when the plan has no webhooks,
+    `insufficient_scope` when the key can't read a product's events, `webhook_limit` at ten endpoints,
+    `validation_failed` for a URL that isn't public HTTPS.
+servers:
+  - url: https://api.wowlette.example
+    description: Production
+security:
+  - apiKey: []
+tags:
+  - name: Endpoints
+    description: The HTTPS addresses Wowlette calls, the events each one gets, and its signing secret.
+  - name: Deliveries
+    description: What was sent to an endpoint, whether it succeeded, and resending.
+  - name: Events
+    description: The catalogue of event types you can subscribe to.
+paths:
+  /v1/webhooks:
+    get:
+      tags: [Endpoints]
+      operationId: listWebhooks
+      summary: List endpoints
+      description: Every webhook endpoint of your organisation, newest first. Secrets are not included.
+      responses:
+        "200":
+          description: Your endpoints.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhooks:
+                    type: array
+                    items: { $ref: "#/components/schemas/Webhook" }
+    post:
+      tags: [Endpoints]
+      operationId: createWebhook
+      summary: Add an endpoint
+      description: |
+        Registers a public `https://` URL and the events it should receive. The response is the only
+        time the API returns the endpoint's signing secret (`whsec_…`): store it with your server's
+        secrets and use it to verify the `Wowlette-Signature` header. Rotate it later with
+        `POST /v1/webhooks/{id}/rotate-secret`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookCreate" }
+            example:
+              url: https://example.com/wowlette/webhook
+              events: [loyalty.points.earned, loyalty.member.enrolled, sms.delivered]
+              description: Our CRM
+      responses:
+        "201":
+          description: Endpoint created. `secret` is shown once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookWithSecret" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403":
+          description: "`upgrade_required` (plan without webhooks), `insufficient_scope` (the key can't read those events) or `webhook_limit` (ten endpoints already)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /v1/webhooks/events:
+    get:
+      tags: [Events]
+      operationId: listWebhookEventTypes
+      summary: Event catalogue
+      description: Every event type, the product it belongs to and what it means. Subscribe with `events` on an endpoint, or `["*"]` for all of them.
+      responses:
+        "200":
+          description: The catalogue.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: "#/components/schemas/EventType" }
+              example:
+                events:
+                  - { type: loyalty.member.enrolled, product: loyalty, description: A customer joined the loyalty program and got a card. }
+                  - { type: loyalty.points.earned, product: loyalty, description: A purchase was recorded and points were added. }
+                  - { type: loyalty.reward.redeemed, product: loyalty, description: Points or stamps were redeemed for a reward. }
+                  - { type: sms.delivered, product: sms, description: A text message reached the handset. }
+                  - { type: sms.failed, product: sms, description: A text message could not be delivered. }
+  /v1/webhooks/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/WebhookId" }
+    get:
+      tags: [Endpoints]
+      operationId: getWebhook
+      summary: Get an endpoint
+      responses:
+        "200":
+          description: The endpoint, without its secret.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Webhook" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Endpoints]
+      operationId: updateWebhook
+      summary: Change an endpoint
+      description: Change the URL, the events, the description, or turn the endpoint on or off (`status`). Turning on an endpoint that was disabled for failing clears the failure record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookUpdate" }
+            example: { events: [sms.delivered, sms.failed], status: enabled }
+      responses:
+        "200":
+          description: The updated endpoint.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Webhook" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Endpoints]
+      operationId: deleteWebhook
+      summary: Delete an endpoint
+      description: Removes the endpoint and its delivery history. Pending deliveries are dropped.
+      responses:
+        "204": { description: Deleted. }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/webhooks/{id}/rotate-secret:
+    parameters:
+      - { $ref: "#/components/parameters/WebhookId" }
+    post:
+      tags: [Endpoints]
+      operationId: rotateWebhookSecret
+      summary: Rotate the signing secret
+      description: Issues a new `whsec_…` secret. Deliveries made after this call are signed with the new one, so update your server first, then call this.
+      responses:
+        "200":
+          description: The endpoint with its new secret.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookWithSecret" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/webhooks/{id}/test:
+    parameters:
+      - { $ref: "#/components/parameters/WebhookId" }
+    post:
+      tags: [Deliveries]
+      operationId: testWebhook
+      summary: Send a test event
+      description: Queues a `ping` event to the endpoint so you can check your handler and signature verification before anything real happens.
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Delivery" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: The endpoint is turned off.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /v1/webhooks/{id}/deliveries:
+    parameters:
+      - { $ref: "#/components/parameters/WebhookId" }
+    get:
+      tags: [Deliveries]
+      operationId: listWebhookDeliveries
+      summary: Recent deliveries
+      description: The latest deliveries to this endpoint, newest first, with status, attempts and the last error. History is kept for 30 days.
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+          description: How many to return.
+      responses:
+        "200":
+          description: Deliveries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deliveries:
+                    type: array
+                    items: { $ref: "#/components/schemas/Delivery" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/webhooks/{id}/deliveries/{delivery}/redeliver:
+    parameters:
+      - { $ref: "#/components/parameters/WebhookId" }
+      - in: path
+        name: delivery
+        required: true
+        schema: { type: string }
+        description: Delivery ID (`whd_…`).
+    post:
+      tags: [Deliveries]
+      operationId: redeliverWebhook
+      summary: Send a delivery again
+      description: Queues the same event for this endpoint again, with a fresh attempt counter. Useful after you fix a bug in your handler.
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Delivery" }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: A Wowlette API key (`wl_live_…` or `wl_test_…`).
+  parameters:
+    WebhookId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string }
+      description: Endpoint ID (`whe_…`).
+  responses:
+    Error:
+      description: Error.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+  schemas:
+    Webhook:
+      type: object
+      properties:
+        id: { type: string, example: whe_k3j2h4g5f6d7s8a9p0o1i2u3 }
+        url: { type: string, format: uri, example: https://example.com/wowlette/webhook }
+        description: { type: string, example: Our CRM }
+        events:
+          type: array
+          items: { type: string }
+          description: Event types this endpoint receives, or `["*"]` for every event now and in the future.
+          example: [loyalty.points.earned, sms.delivered]
+        status: { type: string, enum: [enabled, disabled] }
+        disabled_reason: { type: string, description: "Why Wowlette turned the endpoint off, when it did (three days of failures)." }
+        failing_since: { type: [string, "null"], format: date-time, description: "Set while every delivery has been failing." }
+        created_via: { type: string, enum: [dashboard, api] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    WebhookWithSecret:
+      allOf:
+        - { $ref: "#/components/schemas/Webhook" }
+        - type: object
+          properties:
+            secret: { type: string, description: "The signing secret. Returned on create and rotate only.", example: whsec_3f9a1c…e2 }
+    WebhookCreate:
+      type: object
+      required: [url, events]
+      properties:
+        url: { type: string, format: uri, description: "A public `https://` address. Private networks, localhost and plain http are refused.", example: https://example.com/wowlette/webhook }
+        events:
+          type: array
+          minItems: 1
+          items: { type: string }
+          description: Event types from `GET /v1/webhooks/events`, or `["*"]`.
+          example: [loyalty.points.earned, sms.delivered]
+        description: { type: string, maxLength: 200, example: Our CRM }
+    WebhookUpdate:
+      type: object
+      properties:
+        url: { type: string, format: uri }
+        events:
+          type: array
+          items: { type: string }
+        description: { type: string, maxLength: 200 }
+        status: { type: string, enum: [enabled, disabled] }
+    Delivery:
+      type: object
+      properties:
+        id: { type: string, example: whd_iamodmmxpqyeif5oeez3qbvu }
+        event_id: { type: string, example: evt_m5gshm7iyg3bbo2hamzhccjm }
+        event_type: { type: string, example: loyalty.points.earned }
+        status: { type: string, enum: [pending, succeeded, failed] }
+        attempts: { type: integer, example: 1 }
+        last_status: { type: [integer, "null"], description: "HTTP status of the last attempt.", example: 200 }
+        last_error: { type: string, description: "What went wrong on the last attempt, if anything." }
+        last_attempt_at: { type: [string, "null"], format: date-time }
+        next_attempt_at: { type: [string, "null"], format: date-time, description: "When the next retry is due, while pending." }
+        delivered_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    EventType:
+      type: object
+      properties:
+        type: { type: string, example: loyalty.points.earned }
+        product: { type: string, enum: [loyalty, sms] }
+        description: { type: string }
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: upgrade_required }
+            message: { type: string, example: Webhooks are part of the Business plan. }
+            field: { type: string, example: url }
+            request_id: { type: string, example: req_dbf65d626c0b5ee3c2565e74 }
